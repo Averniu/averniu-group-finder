@@ -118,6 +118,43 @@ def fetch_json(url, proxies):
     return json.loads(body)
 
 
+def is_group_page_active(group_id, proxies):
+    page_url = "https://www.roblox.com/groups/{0}".format(group_id)
+    req = urllib2.Request(page_url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html",
+    })
+    try:
+        if proxies:
+            proxy_url = random.choice(proxies)
+            handler = urllib2.ProxyHandler({"http": proxy_url, "https": proxy_url})
+            opener = urllib2.build_opener(handler)
+            res = opener.open(req, timeout=10)
+        else:
+            res = urllib2.urlopen(req, timeout=15)
+
+        html = res.read().decode("utf-8", "ignore").lower()
+        res.close()
+
+        blocked_markers = [
+            "this community has been closed",
+            "this group has been closed",
+            "group is locked",
+            "community is locked",
+            "page cannot be found",
+        ]
+        for marker in blocked_markers:
+            if marker in html:
+                return False
+        return True
+    except urllib2.HTTPError as http_err:
+        if http_err.code in (403, 404):
+            return False
+        return True
+    except Exception:
+        return True
+
+
 def verify_and_alert(group_id, group_name, webhook_url, proxies, auto_open):
     global hits_count, cooldown_until
     v1_url = "https://groups.roblox.com/v1/groups/{0}".format(group_id)
@@ -144,6 +181,10 @@ def verify_and_alert(group_id, group_name, webhook_url, proxies, auto_open):
     if details.get("isLocked"):
         log("[-] Group Locked: {0}".format(group_id))
     elif details.get("owner") is None and details.get("publicEntryAllowed") is True:
+        if not is_group_page_active(group_id, proxies):
+            log("[-] Deactivated/Closed Page: {0}".format(group_id))
+            return
+
         with stats_lock:
             hits_count += 1
             update_title()
