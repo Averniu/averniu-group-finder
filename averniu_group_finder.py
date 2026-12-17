@@ -16,8 +16,8 @@ cooldown_until = 0.0
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 BATCH_SIZE = 100
-MIN_ID = 1000000
-MAX_ID = 1150000
+MIN_ID = 10000000
+MAX_ID = 35000000
 
 
 def update_title():
