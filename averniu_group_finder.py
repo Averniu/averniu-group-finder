@@ -7,27 +7,68 @@ import random
 import threading
 import time
 import urllib2
+import webbrowser
 
 print_lock = threading.Lock()
 stats_lock = threading.Lock()
+id_lock = threading.Lock()
+
 checked_count = 0
 hits_count = 0
 cooldown_until = 0.0
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 BATCH_SIZE = 100
-MIN_ID = 10000000
-MAX_ID = 35000000
+DEFAULT_START_ID = 33000000
+DEFAULT_END_ID = 35000000
+PROGRESS_FILE = "progress.txt"
+
+current_id = DEFAULT_START_ID
+end_id = DEFAULT_END_ID
 
 
 def update_title():
-    title = u"Averniu Group Finder | Checked: {0} | Hits: {1}".format(checked_count, hits_count)
+    title = u"Averniu Group Finder | ID: {0} | Checked: {1} | Hits: {2}".format(
+        current_id, checked_count, hits_count
+    )
     ctypes.windll.kernel32.SetConsoleTitleW(title)
 
 
 def log(msg):
     with print_lock:
         print(msg)
+
+
+def load_progress():
+    if os.path.isfile(PROGRESS_FILE):
+        try:
+            with open(PROGRESS_FILE, "r") as f:
+                val = int(f.read().strip())
+                if DEFAULT_START_ID <= val < DEFAULT_END_ID:
+                    return val
+        except Exception:
+            pass
+    return None
+
+
+def save_progress(next_id):
+    try:
+        with open(PROGRESS_FILE, "w") as f:
+            f.write(str(next_id))
+    except Exception:
+        pass
+
+
+def get_next_batch_ids():
+    global current_id
+    with id_lock:
+        if current_id >= end_id:
+            return []
+        batch_start = current_id
+        batch_end = min(current_id + BATCH_SIZE, end_id)
+        current_id = batch_end
+        save_progress(current_id)
+    return [str(i) for i in range(batch_start, batch_end)]
 
 
 def load_proxies(filepath):
@@ -77,7 +118,7 @@ def fetch_json(url, proxies):
     return json.loads(body)
 
 
-def verify_and_alert(group_id, group_name, webhook_url, proxies):
+def verify_and_alert(group_id, group_name, webhook_url, proxies, auto_open):
     global hits_count, cooldown_until
     v1_url = "https://groups.roblox.com/v1/groups/{0}".format(group_id)
 
@@ -108,20 +149,28 @@ def verify_and_alert(group_id, group_name, webhook_url, proxies):
             update_title()
         group_link = "https://www.roblox.com/groups/{0}".format(group_id)
         safe_name = group_name.encode("ascii", "ignore") if group_name else "Unknown"
-        send_webhook(webhook_url, "Hit: {0} ({1})".format(group_link, safe_name))
         log("[+] HIT: {0} ({1})".format(group_link, safe_name))
+        if auto_open:
+            webbrowser.open(group_link)
+        try:
+            send_webhook(webhook_url, "@everyone Hit: {0} ({1})".format(group_link, safe_name))
+        except Exception as wh_err:
+            log("[!] Webhook error: {0}".format(wh_err))
     else:
         log("[-] Unowned but No Entry Allowed: {0}".format(group_id))
 
 
-def check_batch(webhook_url, proxies, semaphore):
+def check_batch(webhook_url, proxies, auto_open, semaphore):
     global checked_count, cooldown_until
     try:
+        ids = get_next_batch_ids()
+        if not ids:
+            return
+
         now = time.time()
         if not proxies and now < cooldown_until:
             time.sleep(cooldown_until - now)
 
-        ids = [str(random.randint(MIN_ID, MAX_ID)) for _ in range(BATCH_SIZE)]
         batch_url = "https://groups.roblox.com/v2/groups?groupIds={0}".format(",".join(ids))
 
         try:
@@ -143,7 +192,7 @@ def check_batch(webhook_url, proxies, semaphore):
 
         groups = payload.get("data", [])
         if not groups:
-            log("[-] Empty response from API")
+            log("[-] Empty response for IDs {0}-{1}".format(ids[0], ids[-1]))
             return
 
         with stats_lock:
@@ -151,14 +200,14 @@ def check_batch(webhook_url, proxies, semaphore):
             total = checked_count
             update_title()
 
-        log("[*] Checked {0} groups... (last batch: {1} valid)".format(total, len(groups)))
+        log("[*] Checked {0} groups (ID {1} -> {2})".format(total, ids[0], ids[-1]))
 
         for grp in groups:
             if grp.get("owner") is None:
                 gid = grp.get("id")
                 gname = grp.get("name", "")
                 if gid:
-                    verify_and_alert(gid, gname, webhook_url, proxies)
+                    verify_and_alert(gid, gname, webhook_url, proxies, auto_open)
 
     except Exception as err:
         log("[!] Error: {0}".format(err))
@@ -167,6 +216,7 @@ def check_batch(webhook_url, proxies, semaphore):
 
 
 def main():
+    global current_id, end_id
     update_title()
     print(r"""
 ____ _  _ ____ ____ _  _ _ _  _    ____ ____ ____ _  _ ___  
@@ -183,6 +233,23 @@ ____ _ _  _ ___  ____ ____
         print("[!] Invalid webhook URL.")
         return
 
+    saved_id = load_progress()
+    if saved_id:
+        resume = raw_input("[-] Saved progress found at ID {0}. Resume? (y/n): ".format(saved_id)).strip().lower()
+        if resume == "y":
+            current_id = saved_id
+        else:
+            current_id = DEFAULT_START_ID
+    else:
+        custom_start = raw_input("[-] Start ID (Enter for {0}): ".format(DEFAULT_START_ID)).strip()
+        if custom_start.isdigit():
+            current_id = int(custom_start)
+            if current_id >= end_id:
+                end_id = current_id + 2000000
+
+    open_choice = raw_input("[-] Auto-open browser when a HIT is found? (y/n): ").strip().lower()
+    auto_open = (open_choice == "y")
+
     proxy_path = raw_input("[-] Path to proxies.txt (leave blank for proxyless): ").strip().strip('"')
     proxies = load_proxies(proxy_path) if proxy_path else []
     if proxy_path and not proxies:
@@ -198,18 +265,22 @@ ____ _ _  _ ___  ____ ____
         max_threads = 1
 
     semaphore = threading.Semaphore(max_threads)
-    log("[*] Scanning 100 groups per request with {0} threads... Press Ctrl+C to stop.\n".format(max_threads))
+    log("[*] Scanning sequentially from {0} to {1} with {2} threads... Press Ctrl+C to stop.\n".format(
+        current_id, end_id, max_threads
+    ))
 
     try:
-        while True:
+        while current_id < end_id:
             semaphore.acquire()
-            t = threading.Thread(target=check_batch, args=(webhook_url, proxies, semaphore))
+            t = threading.Thread(target=check_batch, args=(webhook_url, proxies, auto_open, semaphore))
             t.daemon = True
             t.start()
             if not proxies:
                 time.sleep(1.0)
+        log("\n[*] Reached end of range ({0}). Reset or enter a new Start ID on next run.".format(end_id))
     except KeyboardInterrupt:
-        log("\n[*] Stopped by user.")
+        save_progress(current_id)
+        log("\n[*] Stopped by user. Progress saved at ID {0}.".format(current_id))
 
 
 if __name__ == "__main__":
